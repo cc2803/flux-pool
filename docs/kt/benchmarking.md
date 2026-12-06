@@ -19,6 +19,11 @@ Common `flux_bench_queue` flags: `--threads 1,2,4,8`, `--workloads balanced,spli
 Only Release (`-O3`) numbers are meaningful. The harness prints the build type, compiler,
 timer calibration and timer overhead at the top of every run.
 
+## Reference results
+Committed raw output lives in `bench/results/` (file names give date, CPU and compiler).
+The summarised tables are in [phase 9](../progress/phase-09-final-results.md). When you
+add results from another machine, keep the same naming scheme so runs stay comparable.
+
 ## Methodology
 **Throughput.** All threads wait at a spinning start gate and are released together.
 Wall time runs from release until the last thread finishes. Ops/sec counts every push
