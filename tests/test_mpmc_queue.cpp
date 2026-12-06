@@ -1,6 +1,7 @@
 // Functional (mostly single-threaded) tests for flux::mpmc_queue. Concurrency
 // stress tests live in test_mpmc_stress.cpp.
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -352,6 +353,45 @@ TEST(MpmcQueue, SingleProducerSingleConsumerHandOff) {
         ASSERT_EQ(received[i], i);
     }
     EXPECT_TRUE(q.empty_approx());
+}
+
+TEST(MpmcQueue, BlockingPopTakesTicketAndIsServedByTryPush) {
+    // A blocking pop() on an empty queue reserves the next position (ticket)
+    // and waits on that slot. A later *non-blocking* try_push() must fill
+    // exactly that slot and wake it - the two claim strategies interoperate.
+    mpmc_queue<int> q(4);
+    std::atomic<bool> started{false};
+    int received = 0;
+    std::thread consumer([&] {
+        started.store(true, std::memory_order_release);
+        received = q.pop();
+    });
+    while (!started.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    // Wait until the consumer really holds the ticket (dequeue_pos advanced).
+    while (mpmc_queue_access::dequeue_position(q) == 0) {
+        std::this_thread::yield();
+    }
+    ASSERT_TRUE(q.try_push(5));
+    consumer.join();
+    EXPECT_EQ(received, 5);
+    EXPECT_TRUE(q.empty_approx());
+}
+
+TEST(MpmcQueue, BlockingPushWaitsForSpaceFreedByTryPop) {
+    mpmc_queue<int> q(2);
+    ASSERT_TRUE(q.try_push(1));
+    ASSERT_TRUE(q.try_push(2));
+    std::thread producer([&] { q.push(3); }); // full: takes a ticket and waits
+    while (mpmc_queue_access::enqueue_position(q) != 3) {
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(q.try_pop(), std::optional<int>(1));
+    producer.join();
+    EXPECT_EQ(q.try_pop(), std::optional<int>(2));
+    EXPECT_EQ(q.try_pop(), std::optional<int>(3));
+    EXPECT_FALSE(q.try_pop().has_value());
 }
 
 } // namespace
