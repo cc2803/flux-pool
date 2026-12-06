@@ -287,11 +287,16 @@ private:
     static_assert(std::atomic<size_type>::is_always_lock_free,
                   "mpmc_queue requires lock-free size_t atomics");
 
+    /// A cache line, or T's own alignment if T is over-aligned beyond that
+    /// (an alignas weaker than the natural alignment would be ill-formed).
+    static constexpr std::size_t slot_alignment =
+        alignof(T) > cache_line_size ? alignof(T) : cache_line_size;
+
     /// One ring entry. Each slot is aligned to (and therefore padded to a
     /// multiple of) a cache line: neighbouring slots are written by different
     /// threads at the same time (producer N and producer N+1), and sharing a
     /// line would make them invalidate each other's caches (false sharing).
-    struct alignas(cache_line_size) slot {
+    struct alignas(slot_alignment) slot {
         std::atomic<size_type> sequence{0};
 
         /// Uninitialised storage for one T. A union member is neither
