@@ -10,9 +10,13 @@ target_link_libraries(flux_bench_common
 add_executable(flux_bench_queue bench_queue.cpp)
 target_link_libraries(flux_bench_queue PRIVATE flux_bench_common flux::project_options)
 
-# Smoke-run the harness as a test so CI (including the sanitizer jobs)
+add_executable(flux_bench_thread_pool bench_thread_pool.cpp)
+target_link_libraries(flux_bench_thread_pool PRIVATE flux_bench_common flux::project_options)
+
+# Smoke-run both harnesses as tests so CI (including the sanitizer jobs)
 # exercises the benchmark code paths, not just the library.
 if(FLUX_BUILD_TESTS)
     add_test(NAME bench.queue.smoke COMMAND flux_bench_queue --quick)
-    set_tests_properties(bench.queue.smoke PROPERTIES TIMEOUT 600)
+    add_test(NAME bench.thread_pool.smoke COMMAND flux_bench_thread_pool --quick)
+    set_tests_properties(bench.queue.smoke bench.thread_pool.smoke PROPERTIES TIMEOUT 600)
 endif()
