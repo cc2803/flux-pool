@@ -1,0 +1,24 @@
+# Build trees
+/build/
+/out/
+/cmake-build-*/
+
+# CMake user-local presets and tooling output
+CMakeUserPresets.json
+compile_commands.json
+.cache/
+
+# Benchmark scratch output (curated results live under bench/results/)
+/bench-*.csv
+/bench-*.json
+
+# Editors / IDEs
+.vs/
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS noise
+.DS_Store
+Thumbs.db
