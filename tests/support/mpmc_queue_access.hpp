@@ -27,6 +27,11 @@ struct mpmc_queue_access {
     }
 
     template <typename T>
+    static std::size_t dequeue_position(const mpmc_queue<T>& q) {
+        return q.dequeue_pos_.load(std::memory_order_relaxed);
+    }
+
+    template <typename T>
     static std::uintptr_t enqueue_pos_address(const mpmc_queue<T>& q) {
         return reinterpret_cast<std::uintptr_t>(&q.enqueue_pos_);
     }

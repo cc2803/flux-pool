@@ -393,6 +393,71 @@ TEST(MpmcStress, NonBlockingOperationsAtFullEmptyBoundary) {
     RecordProperty("empty_events", std::to_string(empty_events.load()));
 }
 
+TEST(MpmcStress, MixedBlockingAndNonBlockingOperations) {
+    // Blocking calls take tickets (fetch_add) while try_* calls claim with a
+    // CAS. Interleaving both on the same indices must still deliver every item
+    // exactly once.
+    constexpr std::size_t producers = 4;
+    constexpr std::size_t consumers = 4;
+    const std::size_t per_producer = scaled(100'000, 1'000);
+    const std::size_t total = producers * per_producer;
+
+    mpmc_queue<std::uint64_t> q(8);
+    std::vector<std::atomic<std::uint8_t>> seen(total);
+    std::atomic<std::size_t> claimed{0};
+    std::latch start(producers + consumers);
+
+    std::vector<std::thread> threads;
+    for (std::size_t p = 0; p < producers; ++p) {
+        threads.emplace_back([&, p] {
+            start.arrive_and_wait();
+            for (std::size_t i = 0; i < per_producer; ++i) {
+                const std::uint64_t tag = make_tag(p, i);
+                if (i % 2 == 0) {
+                    q.push(tag);
+                } else {
+                    flux::backoff bo;
+                    while (!q.try_push(tag)) {
+                        bo.snooze();
+                    }
+                }
+            }
+        });
+    }
+    for (std::size_t c = 0; c < consumers; ++c) {
+        threads.emplace_back([&, c] {
+            start.arrive_and_wait();
+            std::size_t n = 0;
+            // Reserve each item first so blocking pops never outnumber the
+            // items that will ever be pushed (a ticket is a commitment).
+            while (claimed.fetch_add(1, std::memory_order_relaxed) < total) {
+                std::uint64_t tag = 0;
+                if ((n++ + c) % 2 == 0) {
+                    tag = q.pop();
+                } else {
+                    flux::backoff bo;
+                    std::optional<std::uint64_t> v;
+                    while (!(v = q.try_pop())) {
+                        bo.snooze();
+                    }
+                    tag = *v;
+                }
+                const std::size_t p = static_cast<std::size_t>(tag >> tag_shift);
+                const std::size_t i = static_cast<std::size_t>(tag & sequence_mask);
+                seen[p * per_producer + i].fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    }
+    join_all(threads);
+
+    std::size_t wrong = 0;
+    for (const std::atomic<std::uint8_t>& s : seen) {
+        wrong += s.load() == 1 ? 0U : 1U;
+    }
+    EXPECT_EQ(wrong, 0U);
+    EXPECT_TRUE(q.empty_approx());
+}
+
 // ---------------------------------------------------------------------------
 // Data races: publication of non-atomic payloads
 // ---------------------------------------------------------------------------

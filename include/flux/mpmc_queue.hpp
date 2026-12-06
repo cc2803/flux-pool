@@ -26,6 +26,14 @@
 // single cache line each, and a producer/consumer pair only meets on the slot
 // they hand over.
 //
+// Two claim strategies share that slot protocol:
+//
+//   * try_push/try_pop claim with a CAS that only succeeds if the slot is
+//     ready, so they can report full/empty without side effects.
+//   * push/pop (blocking) take a *ticket* with fetch_add, which always
+//     succeeds, and then wait on their own slot. Under contention this avoids
+//     CAS-retry storms on the shared index (see enqueue_blocking()).
+//
 // ABA
 // ---
 // The classic ABA hazard - a CAS succeeding because a value changed A->B->A
@@ -39,6 +47,9 @@
 //     the stalled thread compares the slot's sequence against *its* position,
 //     and each lap yields a different sequence value. A stale producer sees
 //     `sequence - pos != 0` and reloads instead of overwriting.
+//   * Ticket holders never compare-and-swap at all: fetch_add hands out each
+//     position exactly once, and the holder waits for the slot sequence to
+//     reach a value that only its own lap can produce.
 //   * Sequence comparisons use wrap-around signed differences, so the scheme
 //     stays correct even across the (theoretical) 2^64 wrap; the test suite
 //     verifies this by seeding positions just below SIZE_MAX.
@@ -50,7 +61,7 @@
 // lock-free in the formal sense: a thread pre-empted between claiming a slot
 // and publishing it delays the consumer of that single slot (try_pop() reports
 // empty / try_push() reports full until it resumes). In exchange every
-// operation is a single CAS plus two plain atomic accesses, which is why this
+// operation is a single RMW plus two plain atomic accesses, which is why this
 // design is the industry standard for bounded MPMC queues.
 //
 // Element requirements
@@ -101,7 +112,10 @@ concept mpmc_element = std::is_object_v<T> && !std::is_const_v<T> &&
 /// * `try_*` operations never block; they return false/nullopt when the queue
 ///   is full/empty. They may fail spuriously while a concurrent operation on
 ///   the very slot they need is between its claim and its commit.
-/// * `push`/`emplace`/`pop` busy-wait (spin, then yield) until they succeed.
+/// * `push`/`emplace`/`pop` take a ticket (one unconditional fetch_add on the
+///   shared position) and then wait - spinning, then yielding - on their own
+///   slot until it is ready. Once a blocking call has taken its ticket it is
+///   committed: it returns only after its slot has been filled/drained.
 ///
 /// The capacity is rounded up to a power of two (minimum 2).
 template <mpmc_element T>
@@ -138,8 +152,13 @@ public:
             // relaxed: the caller guarantees exclusive access, so whatever
             // ended the other threads' use (join, mutex, ...) already ordered
             // all of their writes before this point.
-            const size_type end = enqueue_pos_.load(std::memory_order_relaxed);
-            for (size_type pos = dequeue_pos_.load(std::memory_order_relaxed); pos != end; ++pos) {
+            const size_type head = dequeue_pos_.load(std::memory_order_relaxed);
+            const auto count =
+                static_cast<difference_type>(enqueue_pos_.load(std::memory_order_relaxed) - head);
+            // count can only be negative if a blocking pop() was abandoned
+            // mid-wait, which the precondition rules out; never walk past it.
+            for (difference_type i = 0; i < count; ++i) {
+                const size_type pos = head + static_cast<size_type>(i);
                 slot& s = slots_[pos & mask_];
                 if (s.sequence.load(std::memory_order_relaxed) == pos + 1) {
                     std::destroy_at(std::addressof(s.storage.value));
@@ -192,12 +211,7 @@ public:
         requires std::is_constructible_v<T, Args&&...>
     void emplace(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args&&...>) {
         if constexpr (std::is_nothrow_constructible_v<T, Args&&...>) {
-            backoff bo;
-            // enqueue() only consumes `args` when it succeeds, so forwarding
-            // them again after a failed attempt is safe.
-            while (!enqueue(std::forward<Args>(args)...)) {
-                bo.snooze();
-            }
+            enqueue_blocking(std::forward<Args>(args)...);
         } else {
             push(T(std::forward<Args>(args)...));
         }
@@ -211,23 +225,14 @@ public:
     }
 
     /// Moves `value` into the queue, waiting until a slot is free.
-    void push(T&& value) noexcept {
-        backoff bo;
-        while (!enqueue(std::move(value))) {
-            bo.snooze();
-        }
-    }
+    void push(T&& value) noexcept { enqueue_blocking(std::move(value)); }
 
     // ---------------------------------------------------------------------
     // Consumers
     // ---------------------------------------------------------------------
 
     /// Removes the oldest element if there is one.
-    [[nodiscard]] std::optional<T> try_pop() noexcept {
-        std::optional<T> result;
-        dequeue([&result](T&& value) noexcept { result.emplace(std::move(value)); });
-        return result;
-    }
+    [[nodiscard]] std::optional<T> try_pop() noexcept { return dequeue(); }
 
     /// Moves the oldest element into `out` if there is one.
     /// \returns false (leaving `out` untouched) if the queue was empty.
@@ -243,15 +248,7 @@ public:
     }
 
     /// Removes the oldest element, waiting until one is available.
-    [[nodiscard]] T pop() noexcept {
-        backoff bo;
-        for (;;) {
-            if (std::optional<T> value = try_pop()) {
-                return std::move(*value);
-            }
-            bo.snooze();
-        }
-    }
+    [[nodiscard]] T pop() noexcept { return dequeue_blocking(); }
 
     // ---------------------------------------------------------------------
     // Observers
@@ -324,17 +321,17 @@ private:
         return std::bit_ceil(requested < 2 ? size_type{2} : requested);
     }
 
-    /// Claims the next producer position and constructs an element there.
-    /// Consumes `args` only on success.
-    template <typename... Args>
-    bool enqueue(Args&&... args) noexcept {
-        static_assert(std::is_nothrow_constructible_v<T, Args&&...>);
+    /// Result of one optimistic attempt to claim a position.
+    enum class claim_result {
+        claimed,     ///< `pos` now belongs to the caller.
+        unavailable, ///< queue full (producers) / empty (consumers).
+        contended,   ///< lost a CAS race to a thread of the same kind.
+    };
 
-        // relaxed: the position is only a starting guess. Ownership of a slot
-        // is decided by the CAS below and data visibility by the acquire load
-        // of the slot's sequence, so no ordering is needed here.
-        size_type pos = enqueue_pos_.load(std::memory_order_relaxed);
-        backoff bo;
+    /// One optimistic attempt to claim producer position `pos` for a free
+    /// slot. On `claimed`, `claimed_slot` points at it; on `contended`, `pos`
+    /// holds the freshly observed position.
+    claim_result claim_enqueue(size_type& pos, slot*& claimed_slot) noexcept {
         for (;;) {
             slot& s = slots_[pos & mask_];
 
@@ -349,41 +346,31 @@ private:
                 // The slot is free for this lap; try to claim position `pos`.
                 // relaxed (success and failure): the CAS only arbitrates which
                 // producer owns the slot. It publishes nothing - the element is
-                // published by the release store to `sequence` below - and the
-                // slot's prior state was already acquired above. On failure
-                // `pos` is refreshed with the current value.
+                // published by the release store in publish() - and the slot's
+                // prior state was already acquired above. On failure `pos` is
+                // refreshed with the current value.
                 if (enqueue_pos_.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed,
                                                        std::memory_order_relaxed)) {
-                    std::construct_at(std::addressof(s.storage.value), std::forward<Args>(args)...);
-
-                    // release: publishes the fully constructed element. Pairs
-                    // with the acquire load in dequeue(): a consumer that reads
-                    // `pos + 1` is guaranteed to see the constructed value.
-                    s.sequence.store(pos + 1, std::memory_order_release);
-                    return true;
+                    claimed_slot = &s;
+                    return claim_result::claimed;
                 }
-                bo.spin();
-            } else if (diff < 0) {
+                return claim_result::contended;
+            }
+            if (diff < 0) {
                 // The slot still holds the element from the previous lap
                 // (sequence == pos - capacity + 1): the queue is full.
-                return false;
-            } else {
-                // Another producer already claimed `pos`; catch up.
-                // relaxed: same reasoning as the initial load.
-                pos = enqueue_pos_.load(std::memory_order_relaxed);
+                return claim_result::unavailable;
             }
+            // Another producer already claimed `pos`; catch up.
+            // relaxed: the position is only a starting guess - ownership is
+            // decided by the CAS and visibility by the acquire load above.
+            pos = enqueue_pos_.load(std::memory_order_relaxed);
         }
     }
 
-    /// Claims the next consumer position and hands the element (as an rvalue)
-    /// to `sink`, then destroys it and recycles the slot.
-    template <typename Sink>
-    bool dequeue(Sink&& sink) noexcept {
-        static_assert(std::is_nothrow_invocable_v<Sink&, T&&>);
-
-        // relaxed: starting guess only; see enqueue().
-        size_type pos = dequeue_pos_.load(std::memory_order_relaxed);
-        backoff bo;
+    /// One optimistic attempt to claim consumer position `pos` for a full
+    /// slot. Mirror image of claim_enqueue().
+    claim_result claim_dequeue(size_type& pos, slot*& claimed_slot) noexcept {
         for (;;) {
             slot& s = slots_[pos & mask_];
 
@@ -395,28 +382,150 @@ private:
             if (diff == 0) {
                 // relaxed (success and failure): arbitrates which consumer owns
                 // the element; visibility was established by the acquire above
-                // and recycling is published by the release store below.
+                // and recycling is published by the release store in take().
                 if (dequeue_pos_.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed,
                                                        std::memory_order_relaxed)) {
-                    T& value = s.storage.value;
-                    sink(std::move(value));
-                    std::destroy_at(std::addressof(value));
-
-                    // release: orders our move-out and destruction before the
-                    // slot is handed to the producer of the next lap. Pairs with
-                    // the acquire load in enqueue().
-                    s.sequence.store(pos + mask_ + 1, std::memory_order_release);
-                    return true;
+                    claimed_slot = &s;
+                    return claim_result::claimed;
                 }
-                bo.spin();
-            } else if (diff < 0) {
+                return claim_result::contended;
+            }
+            if (diff < 0) {
                 // The producer for `pos` has not published yet: empty.
+                return claim_result::unavailable;
+            }
+            // Another consumer already took `pos`; catch up (relaxed, as above).
+            pos = dequeue_pos_.load(std::memory_order_relaxed);
+        }
+    }
+
+    /// Constructs the element for claimed position `pos` in its slot `s` and
+    /// publishes it. The slot is passed in rather than recomputed: after the
+    /// claiming RMW (a compiler barrier) recomputing `slots_[pos & mask_]`
+    /// would force two dependent reloads onto the critical path, measured at
+    /// ~25% single-thread throughput.
+    template <typename... Args>
+    void publish(slot& s, size_type pos, Args&&... args) noexcept {
+        std::construct_at(std::addressof(s.storage.value), std::forward<Args>(args)...);
+
+        // release: publishes the fully constructed element. Pairs with the
+        // acquire load of the consumer of `pos` (claim_dequeue() or the ticket
+        // wait in dequeue_blocking()).
+        s.sequence.store(pos + 1, std::memory_order_release);
+    }
+
+    /// Moves the element out of claimed position `pos` (slot `s`) and
+    /// recycles the slot.
+    T take(slot& s, size_type pos) noexcept {
+        T value(std::move(s.storage.value));
+        std::destroy_at(std::addressof(s.storage.value));
+
+        // release: orders our move-out and destruction before the slot is
+        // handed to the producer of the next lap. Pairs with the acquire load
+        // in claim_enqueue() / the ticket wait in enqueue_blocking().
+        s.sequence.store(pos + mask_ + 1, std::memory_order_release);
+        return value;
+    }
+
+    /// Non-blocking enqueue. Consumes `args` only on success.
+    template <typename... Args>
+    bool enqueue(Args&&... args) noexcept {
+        static_assert(std::is_nothrow_constructible_v<T, Args&&...>);
+
+        // relaxed: starting guess only; see claim_enqueue().
+        size_type pos = enqueue_pos_.load(std::memory_order_relaxed);
+        slot* s = nullptr;
+        backoff bo;
+        for (;;) {
+            switch (claim_enqueue(pos, s)) {
+            case claim_result::claimed:
+                publish(*s, pos, std::forward<Args>(args)...);
+                return true;
+            case claim_result::unavailable:
                 return false;
-            } else {
-                // Another consumer already took `pos`; catch up.
-                pos = dequeue_pos_.load(std::memory_order_relaxed);
+            case claim_result::contended:
+                bo.spin(); // `pos` was refreshed by the failed CAS
+                break;
             }
         }
+    }
+
+    /// Non-blocking dequeue.
+    std::optional<T> dequeue() noexcept {
+        // relaxed: starting guess only; see claim_enqueue().
+        size_type pos = dequeue_pos_.load(std::memory_order_relaxed);
+        slot* s = nullptr;
+        backoff bo;
+        for (;;) {
+            switch (claim_dequeue(pos, s)) {
+            case claim_result::claimed:
+                return std::optional<T>(take(*s, pos));
+            case claim_result::unavailable:
+                return std::nullopt;
+            case claim_result::contended:
+                bo.spin();
+                break;
+            }
+        }
+    }
+
+    // Blocking operations: ticket-based
+    // ---------------------------------
+    // Under contention the CAS in claim_enqueue()/claim_dequeue() fails over
+    // and over: every thread that loses must reload and retry, hammering the
+    // shared index line with failed RMWs and wasting work. A caller that is
+    // prepared to wait does not need "claim only if available" semantics, so
+    // it takes the next position with fetch_add - an RMW that always succeeds,
+    // exactly one per operation - and then waits on *its own slot*, a cache
+    // line no other thread of the same kind touches. The wait cannot miss its
+    // moment: a slot's sequence only ever advances through the value the
+    // ticket holder is waiting for, and only the ticket holder moves it on.
+    //
+    // Trade-offs (measured with bench/flux_bench_queue and
+    // scripts/ab_compare.py; see docs/progress/phase-08-contention-tuning.md):
+    //   + 2-3.5x throughput and 8-30x lower p99 once several threads of the
+    //     same kind contend.
+    //   - A blocking call is committed once it holds a ticket.
+    //   - In a small producer/consumer pipeline running at the empty/full
+    //     boundary, ticket holders poll the exact slots their counterparts
+    //     are about to write, costing one cache-line transfer per element.
+    //     The CAS path batches better there; callers who prefer that can use
+    //     try_push()/try_pop() with their own backoff.
+
+    /// Blocking enqueue. Consumes `args` exactly once.
+    template <typename... Args>
+    void enqueue_blocking(Args&&... args) noexcept {
+        static_assert(std::is_nothrow_constructible_v<T, Args&&...>);
+
+        // relaxed: the ticket only reserves position `pos`. Whether the slot
+        // is free is established by the acquire load below, and the element is
+        // published by the release store in publish().
+        const size_type pos = enqueue_pos_.fetch_add(1, std::memory_order_relaxed);
+        slot& s = slots_[pos & mask_];
+
+        // acquire: pairs with the release store in take() by the consumer that
+        // recycles this slot for lap `pos`, so the previous element is gone
+        // before we construct into the storage.
+        backoff bo;
+        while (s.sequence.load(std::memory_order_acquire) != pos) {
+            bo.snooze();
+        }
+        publish(s, pos, std::forward<Args>(args)...);
+    }
+
+    /// Blocking dequeue; mirror image of enqueue_blocking().
+    T dequeue_blocking() noexcept {
+        // relaxed: reserves position `pos` only; see enqueue_blocking().
+        const size_type pos = dequeue_pos_.fetch_add(1, std::memory_order_relaxed);
+        slot& s = slots_[pos & mask_];
+
+        // acquire: pairs with the producer's release store in publish(),
+        // making the constructed element visible before take() moves it out.
+        backoff bo;
+        while (s.sequence.load(std::memory_order_acquire) != pos + 1) {
+            bo.snooze();
+        }
+        return take(s, pos);
     }
 
     // Layout: read-only configuration, then each contended index on its own
