@@ -33,3 +33,4 @@ function(flux_add_test name)
 endfunction()
 
 flux_add_test(flux_core_tests SOURCES test_backoff.cpp)
+flux_add_test(flux_mpmc_queue_tests SOURCES test_mpmc_queue.cpp)
