@@ -73,10 +73,9 @@ namespace flux {
 
 /// Requirements on elements stored in a `work_stealing_deque`.
 template <typename T>
-concept deque_element =
-    std::is_trivially_copyable_v<T> && std::is_copy_constructible_v<T> &&
-    std::is_move_constructible_v<T> && std::is_copy_assignable_v<T> &&
-    std::is_move_assignable_v<T> && std::atomic<T>::is_always_lock_free;
+concept deque_element = std::is_trivially_copyable_v<T> && std::is_copy_constructible_v<T> &&
+                        std::is_move_constructible_v<T> && std::is_copy_assignable_v<T> &&
+                        std::is_move_assignable_v<T> && std::atomic<T>::is_always_lock_free;
 
 /// Unbounded lock-free work-stealing deque (Chase-Lev).
 ///
