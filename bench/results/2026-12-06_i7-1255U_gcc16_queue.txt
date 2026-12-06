@@ -1,0 +1,33 @@
+flux-pool queue benchmark
+  compiler : GCC 16.2.0
+  build    : optimised (NDEBUG), cache line 64 B, 12 hardware threads
+  timer    : rdtsc, 0.383 ns/tick, overhead 18.4 ns per sample
+  config   : capacity 1024, 500000 ops/thread x 7 reps (throughput), 200000 ops/thread (latency)
+  units    : throughput in millions of queue operations per second (push and pop each count once)
+
+== balanced: every thread pushes then pops
+  threads  queue                      Mops/s          [min - max]     p50 ns     p99 ns    p99.9 ns
+        1  flux::mpmc_queue            97.49  [  72.89 -   98.74]         29         36          41
+        1  std::mutex+std::queue       48.03  [  38.79 -   48.79]         41         61         105
+             -> lock-free speedup      2.03x                           1.68x
+        2  flux::mpmc_queue            47.08  [  28.90 -  120.97]         33        112         164
+        2  std::mutex+std::queue       19.73  [  13.81 -   31.32]         41         83        3712
+             -> lock-free speedup      2.39x                           0.74x
+        4  flux::mpmc_queue            42.23  [  33.39 -   47.72]         93        223         274
+        4  std::mutex+std::queue       18.19  [  14.94 -   20.40]         93       1618       25944
+             -> lock-free speedup      2.32x                           7.26x
+        8  flux::mpmc_queue            19.09  [  18.77 -   19.32]        299        599         755
+        8  std::mutex+std::queue       11.11  [   9.38 -   13.08]         93      23293       72193
+             -> lock-free speedup      1.72x                          38.89x
+
+== split: N/2 producers -> N/2 consumers
+  threads  queue                      Mops/s          [min - max]     p50 ns     p99 ns    p99.9 ns
+        2  flux::mpmc_queue            66.50  [  64.47 -   67.11]         67        224         237
+        2  std::mutex+std::queue       17.97  [  17.78 -   18.15]         92        175       51715
+             -> lock-free speedup      3.70x                           0.78x
+        4  flux::mpmc_queue            37.85  [  23.63 -   58.59]        198        419         510
+        4  std::mutex+std::queue       14.00  [  10.47 -   16.76]         92        499      104053
+             -> lock-free speedup      2.70x                           1.19x
+        8  flux::mpmc_queue            19.64  [  18.33 -   20.10]        254        562         699
+        8  std::mutex+std::queue       11.36  [   9.98 -   14.68]         93      21970      208458
+             -> lock-free speedup      1.73x                          39.08x
