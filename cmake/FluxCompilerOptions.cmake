@@ -26,6 +26,12 @@ if(FLUX_ENABLE_TSAN)
     message(STATUS "flux: ThreadSanitizer enabled")
     add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -g)
     add_link_options(-fsanitize=thread)
+    # GCC warns (-Wtsan) that TSan does not model std::atomic_thread_fence. The
+    # only fences in the library are the seq_cst store-load fences in
+    # detail::event_count; they order a wake-up handshake and are not relied on
+    # for any happens-before edge that TSan needs to see (data is always
+    # published through release/acquire operations), so the warning is noise.
+    add_compile_options($<$<CXX_COMPILER_ID:GNU>:-Wno-tsan>)
 endif()
 
 if(FLUX_ENABLE_ASAN)
