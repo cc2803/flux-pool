@@ -61,12 +61,12 @@ TEST(MpmcQueue, CapacityIsRoundedUpToPowerOfTwoWithMinimumTwo) {
 }
 
 TEST(MpmcQueue, ZeroCapacityThrows) {
-    EXPECT_THROW(mpmc_queue<int>(0), std::invalid_argument);
+    EXPECT_THROW(mpmc_queue<int>{std::size_t{0}}, std::invalid_argument);
 }
 
 TEST(MpmcQueue, ExcessiveCapacityThrows) {
-    EXPECT_THROW(mpmc_queue<int>(mpmc_queue<int>::max_capacity + 1), std::length_error);
-    EXPECT_THROW(mpmc_queue<int>(std::numeric_limits<std::size_t>::max()), std::length_error);
+    EXPECT_THROW(mpmc_queue<int>{mpmc_queue<int>::max_capacity + 1}, std::length_error);
+    EXPECT_THROW(mpmc_queue<int>{std::numeric_limits<std::size_t>::max()}, std::length_error);
 }
 
 TEST(MpmcQueue, NewQueueIsEmpty) {
