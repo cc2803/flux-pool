@@ -52,6 +52,10 @@ if(FLUX_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
+if(FLUX_BUILD_BENCHMARKS)
+    add_subdirectory(bench)
+endif()
+
 # ---------------------------------------------------------------------------
 # Installation / package export (find_package(flux_pool) for consumers)
 # ---------------------------------------------------------------------------
