@@ -50,6 +50,16 @@ power-of-two capacity is passed to the baseline).
 - Tail latency (p99, p99.9) is where locks hurt most. A thread that is pre-empted while
   holding the mutex stalls everyone, which shows up as tens of microseconds.
 
+## Comparing two builds
+Never compare a fresh run against numbers from an earlier session. Build each variant,
+copy its `flux_bench_queue` binary somewhere stable, then run:
+```powershell
+python scripts/ab_compare.py --variant base=C:/tmp/bench_base.exe --variant new=build/release/bench/flux_bench_queue.exe --rounds 4
+```
+For every (workload, threads) configuration the script runs each variant briefly,
+rotates which variant goes first in each round, and prints the median throughput and p99
+per variant. It takes about 3–6 minutes for two variants.
+
 ## Reproducibility caveats (important)
 - **Hybrid CPUs** (Intel 12th gen and later: P-cores plus E-cores): results depend on
   which core types the OS scheduler picks. `--pin` fixes placement, but logical CPU

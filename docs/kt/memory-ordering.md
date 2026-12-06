@@ -37,10 +37,14 @@ The general recipe used throughout:
 | consumer `slot.sequence.load` | **acquire** | producer's publish store | The element's construction is visible before we read it. |
 | `dequeue_pos_.compare_exchange_weak` | relaxed / relaxed | — | Arbitration only. |
 | consumer `slot.sequence.store(pos + capacity)` | **release** | producer's sequence load | Our move-out and destruction happen-before the next lap's construction. |
+| **ticket** `enqueue_pos_.fetch_add(1)` (blocking `push`) | relaxed | — | Only reserves a position; it always succeeds and publishes nothing. |
+| ticket wait: `slot.sequence.load` until `== pos` | **acquire** | consumer's recycle store | Same role as the CAS path's acquire. A slot's sequence only advances through the awaited value, so the wait cannot miss it. |
+| **ticket** `dequeue_pos_.fetch_add(1)` (blocking `pop`) | relaxed | — | Reservation only. |
+| ticket wait: `slot.sequence.load` until `== pos + 1` | **acquire** | producer's publish store | The element is visible before it is moved out. |
 | `size_approx()`: loads of both positions | acquire | — | Keeps the two reads in order. The result is still a clamped estimate. |
 | dtor: loads | relaxed | — | Exclusive access is a precondition; the caller's join or lock already synchronised. |
 
-Why a relaxed CAS is enough: the slot's `sequence` carries all the synchronisation.
+Why a relaxed CAS (or fetch_add) is enough: the slot's `sequence` carries all the synchronisation.
 The CAS answers only "is this position mine?". A producer that wins the CAS already
 acquired the slot's prior state through the sequence load just before it.
 

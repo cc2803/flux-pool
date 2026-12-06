@@ -41,6 +41,11 @@ if (q.try_push(job)) { ... }      // never blocks
 Job j = q.pop();                  // blocks while empty
 if (auto j = q.try_pop()) { ... } // std::optional<Job>
 ```
+Blocking calls take a *ticket*: one `fetch_add` on the shared index, then they wait on
+their own slot. Once a blocking call holds a ticket it is committed and returns only when
+its slot is served. `try_*` calls claim with a CAS and never commit to anything. See
+[phase 8](../progress/phase-08-contention-tuning.md) for why the two paths differ.
+
 Requirements on `T`: nothrow move-constructible and nothrow destructible. Types whose
 copy constructor can throw still work, because the copy is made before a slot is
 claimed. See [phase 3](../progress/phase-03-mpmc-queue.md).
