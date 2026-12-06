@@ -481,9 +481,16 @@ private:
     // moment: a slot's sequence only ever advances through the value the
     // ticket holder is waiting for, and only the ticket holder moves it on.
     //
-    // Trade-off (measured with bench/flux_bench_queue): ~2-3x higher
-    // throughput and far lower tail latency once several threads contend; at
-    // the price that a blocking call is committed once it holds a ticket.
+    // Trade-offs (measured with bench/flux_bench_queue and
+    // scripts/ab_compare.py; see docs/progress/phase-08-contention-tuning.md):
+    //   + 2-3.5x throughput and 8-30x lower p99 once several threads of the
+    //     same kind contend.
+    //   - A blocking call is committed once it holds a ticket.
+    //   - In a small producer/consumer pipeline running at the empty/full
+    //     boundary, ticket holders poll the exact slots their counterparts
+    //     are about to write, costing one cache-line transfer per element.
+    //     The CAS path batches better there; callers who prefer that can use
+    //     try_push()/try_pop() with their own backoff.
 
     /// Blocking enqueue. Consumes `args` exactly once.
     template <typename... Args>
