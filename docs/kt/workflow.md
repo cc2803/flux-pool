@@ -47,4 +47,5 @@ Description template:
 - `main` only changes through PRs. The single exception was the bootstrap commit
   (phase 0), because an empty repository has no base branch.
 - History on `main` is never rewritten.
-- The root `README.md` is a separate deliverable and is deliberately not committed.
+- The root `README.md` is the public project page. Update it when the public API,
+  supported platforms or reference benchmarks change.

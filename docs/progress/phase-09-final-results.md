@@ -65,7 +65,8 @@ Reading:
   8 workers through lock convoying and wake-ups.
 
 ## Wrap-up checklist
-- [x] Every brief requirement mapped to code (see the handover README's compliance table)
+- [x] Every brief requirement implemented
+- [x] Public `README.md` and MIT `LICENSE` added
 - [x] No TODO, FIXME or placeholder markers (`git grep` is clean)
 - [x] 86 tests pass in release and debug locally; all 8 CI jobs green on every merged PR
 - [x] Phase log and KT guides cover phases 0–9

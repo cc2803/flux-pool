@@ -23,8 +23,7 @@ Set up an empty repository with the hygiene files that every later change relies
 - **The style is fixed before any code exists.** The `.clang-format` version used locally
   (23.1.1, the binary bundled with the VS Code C/C++ extension) is the same one pinned in
   CI (phase 2), so formatting is never a source of churn.
-- `README.md` is intentionally not committed: it is the final review deliverable.
-  It is listed in the local `.git/info/exclude`.
+- `README.md` was held back until the project was complete; it was added in phase 9.
 
 ## Verification
 - `git status` was clean after the commit. The files are inert; they are exercised by
