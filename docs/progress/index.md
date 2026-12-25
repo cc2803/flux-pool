@@ -20,7 +20,7 @@ works.
 | 6 | [Work-stealing thread pool](phase-06-thread-pool.md) | Done | [#6](https://github.com/cc2803/flux-pool/pull/6) | `feat/thread-pool` |
 | 7 | [Benchmark harness](phase-07-benchmark-harness.md) | Done | [#7](https://github.com/cc2803/flux-pool/pull/7) | `bench/harness` |
 | 8 | [Queue contention tuning](phase-08-contention-tuning.md) | Done | [#9](https://github.com/cc2803/flux-pool/pull/9) | `perf/ticket-blocking-ops` |
-| 9 | Final benchmarks and handover | Planned | — | — |
+| 9 | [Final benchmarks and handover](phase-09-final-results.md) | Done | [#10](https://github.com/cc2803/flux-pool/pull/10) | `bench/final-results` |
 
 ## Test count over time
 

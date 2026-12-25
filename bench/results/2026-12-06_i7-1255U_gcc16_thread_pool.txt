@@ -1,0 +1,15 @@
+flux-pool thread pool benchmark
+  compiler : GCC 16.2.0
+  build    : optimised (NDEBUG), cache line 64 B, 12 hardware threads
+  config   : 1000000 independent tasks, fork-join depth 19 (1048575 tasks), grain 32, 5 reps
+  units    : millions of tasks completed per second (median)
+
+  workload     threads   flux::thread_pool       mutex+condvar   speedup
+  independent        1                7.58                5.00     1.52x
+  independent        2                5.18                3.40     1.52x
+  independent        4                2.31                0.78     2.97x
+  independent        8                3.29                0.26    12.65x
+  fork-join          1                8.35                5.70     1.47x
+  fork-join          2                9.20                3.31     2.78x
+  fork-join          4               12.30                1.91     6.46x
+  fork-join          8               10.46                1.09     9.59x
